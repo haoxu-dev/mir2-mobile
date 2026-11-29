@@ -30,9 +30,9 @@
 //   ★★ 为什么从 Prguse[3] 换回 bag_base_352x295（推翻本文件上一版结论，附铁证）：
 //     上一版的理由是「Prguse2 只有 14 帧，索引 180 越界 ⇒ FState.pas 是后期 tmcq 版」。
 //     **那句判断建立在残缺素材包上**：
-//       <本机>/_dl\netdisk\client2003\Data\Prguse2.wil  458792 字节 /  14 帧  ← 被人裁过
-//       <本机>/_dl\mir176_p0c_assets\Prguse2.wil       3475317 字节 / 184 帧  ← 完整
-//       <本机>/_dl\mir176_p0c_assets\Prguse3.wil      12490815 字节 / 618 帧  ← 完整
+//       C:\ai\_dl\netdisk\client2003\Data\Prguse2.wil  458792 字节 /  14 帧  ← 被人裁过
+//       C:\ai\_dl\mir176_p0c_assets\Prguse2.wil       3475317 字节 / 184 帧  ← 完整
+//       C:\ai\_dl\mir176_p0c_assets\Prguse3.wil      12490815 字节 / 618 帧  ← 完整
 //     完整包下 FState.pas 要的 Prguse2 索引 148/180/182/183 **全部命中**，
 //     Prguse3 索引 11/11 **全部命中**；只有 590/744 是更后期才加的。
 //     ⇒ 源码与 2003 素材是配套的，上一版「拼错版本」的结论作废。
@@ -108,8 +108,8 @@ public class P0HItem
     // ★★★ 2026-10-27 三次定案（推翻上一版，附逐像素铁证）：底图 = Prguse2[180] 352x295。
     //
     //    【上一版为什么错】上一版说"Prguse2 只有 14 帧、索引 180 越界 ⇒ 源码是后期 tmcq 版"。
-    //    那句判断建立在**残缺的素材包**上：<本机>/_dl\netdisk\client2003\Data\Prguse2.wil 只有
-    //    458792 字节 / 14 帧，是被人裁过的。完整版在 <本机>/_dl\mir176_p0c_assets\Prguse2.wil，
+    //    那句判断建立在**残缺的素材包**上：C:\ai\_dl\netdisk\client2003\Data\Prguse2.wil 只有
+    //    458792 字节 / 14 帧，是被人裁过的。完整版在 C:\ai\_dl\mir176_p0c_assets\Prguse2.wil，
     //    3475317 字节 / 184 帧 —— 索引 180 稳稳命中，尺寸 352x295。
     //
     //    【格式】mir176_p0c_assets 那套没有 .WIX 索引文件，不能按偏移表读。实测是**顺序存储**：
@@ -170,16 +170,21 @@ public class P0HItem
     // DCloseBag 与 DItemBag 同为 DBackground 的子控件，所以 (336,59) 是屏幕绝对坐标，
     // 换算成 DItemBag 内相对坐标 = (336-0, 59-60) = (336, -1)。
     //
-    // ★ 2026-10-27 实测纠正：Prguse.wil 第 371 帧的真实尺寸是 **16x23**（不是注释里原先
-    //   猜测的 14x20）。已从 client2003\Data\Prguse.wil 原样导出成
-    //   Assets/Resources/p0g/uibtn_bag_prguse0371_16x23.png（734 B，op=368=100%）。
-    //   源码 L2377-2378 的 Width/Height 是**点击区**，与图尺寸本就可以不同（TDButton 同此）。
-    //   绘制与点击都按图的真实 16x23 走，点击区另按源码 14x20 由 Rect 单独给 —— 这里取并集。
-    const string BTN_CLOSE_TEX = "p0g/uibtn_bag_prguse0371_16x23";
-    const float BTN_CLOSE_X = 336f;
-    const float BTN_CLOSE_Y = -1f;
-    const float BTN_CLOSE_W = 16f;
-    const float BTN_CLOSE_H = 23f;
+    // ★ 2026-11-29 Issue #2「物品栏有两个X，有一个是假的」：
+    //   玩家实机截图（C:\ai\tmp\_mir2_issue2\img2.png，610x345）红圈圈出**两颗红底金叉**，
+    //   上下叠在背包右上角。真凶是同一枚关闭叉被画了两遍：
+    //     ① 官方底图 Prguse2[180] = bag_base_352x295.png **自带**一颗（截图里靠上的那颗）；
+    //     ② 这里又按 FState.pas 单独画了 Prguse[371] 那颗（靠下的那颗）。
+    //   底图那颗是原帧里烘死的装饰、点不到；代码这颗能点。玩家分不清哪颗能点，
+    //   点上面那颗没反应，就成了「有一个是假的」。
+    //   修法：底图原封不动（保持 1:1，不魔改素材），**不再画第二颗**，
+    //   把点击热区搬到贴图里那颗真叉的位置 —— 屏幕上只剩一颗，点它就能关。
+    //   贴图像素实测：右上角红底金叉约 x∈[323,344]、y∈[42,74]（见 _bag_corner.png）。
+    //   下面这组就是那颗叉在**逻辑坐标**里的外接框（BAG_X/Y 已加好）。
+    const float BTN_CLOSE_X = 323f;   // 底图内自带关闭叉的左边缘
+    const float BTN_CLOSE_Y = 42f;    // 相对 DItemBag 顶边（BAG_Y 已含在调用处）
+    const float BTN_CLOSE_W = 22f;
+    const float BTN_CLOSE_H = 32f;
     /// <summary>
     /// 说明行分支开关。MShare.pas L1248 `g_showgamegoldinfo: Boolean = False;` ⇒ 原版默认 False，
     /// 画的是「CTRL+B 刷新背包」而不是三行金刚石/灵符/元宝。改 true 可看那一支。
@@ -199,7 +204,6 @@ public class P0HItem
     bool _iconTried;
     bool _iconLoaded;
     bool _btnMissingLogged;
-    bool _closeMissingLogged;
 
     /// <summary>
     /// 触摸开关按钮的矩形（逻辑 800x600）。
@@ -703,10 +707,10 @@ public class P0HItem
             return;
         }
 
-        // ② 背包里的关闭叉 DCloseBag（Prguse[371] 16x23，逻辑 336,-1）
-        //    FState.pas L2375-2379 逐字：Left := 336; Top := 59（屏幕绝对，减 DItemBag.Top=60）
-        //    ⇒ DItemBag 内相对 (336,-1)。只在背包开着时才有意义。
-        //    ★ 原版 DCloseBag 的 OnClick 就是 CloseItemBag，没有其它语义，照抄。
+        // ② 关闭叉 —— 2026-11-29 起**只认底图自带那一颗**。
+        //    底图 Prguse2[180] 右上角本来就有红底金叉，屏幕上已经看得见；
+        //    再画 Prguse[371] 就是第二颗「假 X」（点不到或位置和看到的不一致）。
+        //    这里只保留点击热区，对齐到贴图里那颗叉，做到「看到的 = 点得到的」。
         if (Visible)
         {
             Rect close = P0BMapWalk.GroupRectForLogic(BAG_X + BTN_CLOSE_X, BAG_Y + BTN_CLOSE_Y,
@@ -715,6 +719,7 @@ public class P0HItem
             {
                 Toggle();
                 e.Use();
+                return;
             }
         }
     }
@@ -800,29 +805,13 @@ public class P0HItem
         }
 
         // ---------------------------------------------------------------
-        // ①b 关闭叉 DCloseBag：Prguse[371] 真实 16x23，逻辑 (336,-1)
-        //     FState.pas L2375-2379 逐字：SetImgIndex(g_WMainImages, 371); Left:=336; Top:=59
-        //     原版也是 `dsurface.Draw(SurfaceX(Left), SurfaceY(Top), d.ClientRect, d, True)`
-        //     —— 只画帧本身，不加底色/文字（那才会变成"魔改"）。
-        //     p0g/uibtn_bag_prguse0371_16x23.png 从 client2003\Data\Prguse.wil 原样导出（734 B）。
+        // ①b 关闭叉（2026-11-29 Issue #2「两个X，有一个是假的」）
+        //    底图 Prguse2[180] **自带**一颗红底金叉，就是右上角的关闭键。
+        //    以前这里又按 FState.pas 单独画了 Prguse[371] 那颗，两颗上下叠着，
+        //    玩家点上面那颗（底图装饰）没反应 ⇒ 以为是假 X。
+        //    现在**不再画第二颗**：屏幕上只留底图那一颗，点击热区
+        //    （BagTouchToggle 里的 BTN_CLOSE_*）已对齐到它的像素位置。
         // ---------------------------------------------------------------
-        {
-            Texture2D cbtn = Resources.Load<Texture2D>(BTN_CLOSE_TEX);
-            if (cbtn != null)
-            {
-                GUI.color = Color.white;
-                GUI.DrawTexture(P0BMapWalk.GroupRectForLogic(BAG_X + BTN_CLOSE_X,
-                                                            BAG_Y + BTN_CLOSE_Y,
-                                                            BTN_CLOSE_W, BTN_CLOSE_H),
-                                cbtn, ScaleMode.StretchToFill, true);
-            }
-            else if (!_closeMissingLogged)
-            {
-                _closeMissingLogged = true;
-                Debug.LogWarning("[P0BAG] 缺 " + BTN_CLOSE_TEX + "（原版关闭叉）⇒ 关闭按钮不画，" +
-                                 "仍可用 F9 / DMyBag 按钮关");
-            }
-        }
 
         // ---------------------------------------------------------------
         // ② 40 个格子（8 列 x 5 行）

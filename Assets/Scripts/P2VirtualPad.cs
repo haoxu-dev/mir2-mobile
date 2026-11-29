@@ -68,6 +68,25 @@ public static class P2VirtualPad
     static readonly string[] ScaleName = { "超小", "小", "标准", "大", "特大" };
     static readonly float[] IdleAlphaTable = { 0.34f, 0.45f, 0.60f };
     static readonly string[] AlphaName = { "淡", "标准", "明显" };
+    // 2026-11-29 Issue #2：摇杆美术原来完全不吃「浓淡」档（始终 GUI.color=白、盘内 A=255），
+    // 所以玩家在设置里调浓淡只动功能键、摇杆纹丝不动，看起来就是「设置没生效、挡住血蓝」。
+    // 摇杆比功能键是更高频的操作焦点，单独给一档映射：淡 0.42 / 标准 0.66 / 明显 0.92。
+    static readonly float[] StickAlphaTable = { 0.42f, 0.66f, 0.92f };
+
+    // ── 2026-11-29 Issue #2：按键可以拖动位置 ──
+    // 玩家原话「虚拟的按键能不能拖动位置，这固定的容易挡住某些操作」。
+    // 做法是给整组虚拟键一个**整体位移**：开启后长按任意键拖动，整组一起挪，
+    // 松手立即记住（PlayerPrefs）。所有坐标都从 GetCenters/CastCenter 等几个函数出，
+    // 所以只要在这些函数里统一加上 _moveX/_moveY，画和点就一起跟着走，不会错位。
+    const string PrefMoveX = "p2.pad.movex";
+    const string PrefMoveY = "p2.pad.movey";
+    static float _moveX, _moveY;         // 整组位移（GUI 像素，X 右正 / Y 下正）
+    static bool _moveEnabled;            // 设置页里开的「拖动改位置」开关
+    static int _moveFinger = -2;         // 正在拖动的那根手指
+    static Vector2 _moveStart;           // 拖动起点的屏幕坐标
+    static float _moveStartX, _moveStartY;
+    static bool _movedOnce;
+
     /// <summary>各档愿意把键缝收紧到原值的几分之几（见 FitScale）。小档不用收，越大越要收。</summary>
     static readonly float[] GapShrinkK = { 1.00f, 1.00f, 1.00f, 0.55f, 0.28f };
 
@@ -166,7 +185,7 @@ public static class P2VirtualPad
     // ── 换目标键（2026-11-16 新增）──
     //
     // 用户原话：「我们是不是有切换目标什么这种按键，再弄」。
-    // 官方依据（全文 <本机>/tmp\mob_ctrl_research.txt 第 25 / 84 行）：
+    // 官方依据（全文 C:\ai/tmp\mob_ctrl_research.txt 第 25 / 84 行）：
     //   Mir4 的目标模式在 List（点图标开列表）和 **Tab（在附近敌人间循环切换）**
     //   之间可切换；热血传奇手机版是「附近列表 + 滑屏目标框」。
     //   我们已经有「点怪即锁」这条主路（TryTapSelect），缺的正是**循环切换**这一条
@@ -198,7 +217,11 @@ public static class P2VirtualPad
         if (_lookLoaded) return;
         _lookLoaded = true;
         const string MigratedKey = "p2.pad.scale.v2";
-        int saved = PlayerPrefs.GetInt(PrefScale, 1);
+        // 2026-11-29 Issue #2：army-yan 原话「摇杆还是太大了」。Issue #1 已经加了
+        // 五档缩放，但**新安装默认仍是「标准」**，玩家不进设置看到的还是那个大盘。
+        // 全新安装默认改到「小」(迁移 +1 后 = 下标 1)；老玩家 PrefScale 已有值，
+        // 且 MigratedKey 已写，读的是他自己存的档，不受影响。
+        int saved = PlayerPrefs.GetInt(PrefScale, 0);
         // 2026-11-27：新增「超小」插在最前，所有旧下标（含 0=小）整体 +1，老玩家的大小不变。
         // 只迁一次并写回：否则每次启动都 +1 会漂到特大，或标记在但值没改会退回旧档。
         if (PlayerPrefs.GetInt(MigratedKey, 0) == 0)
@@ -211,6 +234,20 @@ public static class P2VirtualPad
         _scaleStep = Mathf.Clamp(saved, 0, ScaleTable.Length - 1);
         _alphaStep = Mathf.Clamp(PlayerPrefs.GetInt(PrefAlpha, 1), 0, IdleAlphaTable.Length - 1);
         _S = ScaleTable[_scaleStep];
+        // 2026-11-29：按键拖动（整组位移）与开关。默认关，老玩家布局不变。
+        _moveEnabled = PlayerPrefs.GetInt("p2.pad.moveon", 0) != 0;
+        _moveX = PlayerPrefs.GetFloat(PrefMoveX, 0f);
+        _moveY = PlayerPrefs.GetFloat(PrefMoveY, 0f);
+        ClampMove(Screen.width, Screen.height);
+    }
+
+    /// <summary>位移限幅：最多挪屏幕的 1/4，防止整组按键被拖出屏幕找不回来。</summary>
+    static void ClampMove(float W, float H)
+    {
+        float mx = Mathf.Max(W, 640f) * 0.25f;
+        float my = Mathf.Max(H, 480f) * 0.25f;
+        _moveX = Mathf.Clamp(_moveX, -mx, mx);
+        _moveY = Mathf.Clamp(_moveY, -my, my);
     }
 
     /// <summary>
@@ -259,6 +296,9 @@ public static class P2VirtualPad
     {
         PlayerPrefs.SetInt(PrefScale, _scaleStep);
         PlayerPrefs.SetInt(PrefAlpha, _alphaStep);
+        PlayerPrefs.SetInt("p2.pad.moveon", _moveEnabled ? 1 : 0);
+        PlayerPrefs.SetFloat(PrefMoveX, _moveX);
+        PlayerPrefs.SetFloat(PrefMoveY, _moveY);
         PlayerPrefs.Save();
     }
 
@@ -284,16 +324,41 @@ public static class P2VirtualPad
         if (Log != null) Log("[外观] 按键浓淡 → " + AlphaName[_alphaStep]);
     }
 
-    /// <summary>恢复默认外观（标准大小 + 标准浓淡）。设置页的「恢复默认」按钮调这个。</summary>
+    /// <summary>恢复默认外观（小号按键 + 标准浓淡）。设置页的「恢复默认」按钮调这个。</summary>
     public static void ResetLook()
     {
         LoadLook();
-        _scaleStep = 2;
+        _scaleStep = 1;   // 2026-11-29 Issue #2：新默认=小（与全新安装一致）
         _alphaStep = 1;
         _S = ScaleTable[_scaleStep];
+        _moveX = 0f; _moveY = 0f;
         SaveLook();
         ShowToast("按键外观已恢复默认");
-        if (Log != null) Log("[外观] 恢复默认（标准 / 标准）");
+        if (Log != null) Log("[外观] 恢复默认（小 / 标准 / 位置回中）");
+    }
+
+    /// <summary>设置页「拖动改位置」开关（2026-11-29 Issue #2）。</summary>
+    public static void ToggleMove()
+    {
+        LoadLook();
+        _moveEnabled = !_moveEnabled;
+        if (!_moveEnabled) { _moveX = 0f; _moveY = 0f; }   // 关掉就回默认位置
+        SaveLook();
+        ShowToast(_moveEnabled ? "拖动改位置：开（长按任意键拖动整组）" : "拖动改位置：关（按键回默认位置）");
+        if (Log != null) Log("[外观] 拖动改位置 → " + (_moveEnabled ? "开" : "关"));
+    }
+
+    public static bool MoveEnabled { get { LoadLook(); return _moveEnabled; } }
+
+    /// <summary>设置页的「保存设置」按钮：外观每次改动本来就已落盘，这里再显式写一次并给可见反馈。</summary>
+    public static void SaveNow()
+    {
+        LoadLook();
+        SaveLook();
+        ShowToast("按键设置已保存");
+        if (Log != null) Log("[外观] 已保存（大小 " + ScaleName[_scaleStep] +
+                             " / 浓淡 " + AlphaName[_alphaStep] +
+                             (_moveEnabled ? " / 位置已移" : "") + "）");
     }
 
     /// <summary>
@@ -536,7 +601,7 @@ public static class P2VirtualPad
     static readonly bool[]   _castPassive16 = new bool[16];  // 被动技能：按下去原版直接 return，画淡一点
     // ★ 2026-11-05 新增：技能图标帧号（= ClientMagic.Icon * 2，原版未按下态）。
     //   数据源是 Bridge.SkillSlots() 的第 4 字段（MirCoreBridge.cs:1367 的 key|cn|en|Icon|level），
-    //   帧图由 <本机>/tmp\mk_magicon_rgba.py 从 Data_HOLD/MagIcon.Lib 离线导出到 Data/UI/mag/。
+    //   帧图由 C:\ai/tmp\mk_magicon_rgba.py 从 Data_HOLD/MagIcon.Lib 离线导出到 Data/UI/mag/。
     //   0 表示没拿到（老版本服务端不带这个字段）⇒ 退回白色星星图标。
     static readonly int[]    _castIcon16 = new int[16];
     static readonly float[]  _castFlashT = new float[CastMax];
@@ -577,17 +642,43 @@ public static class P2VirtualPad
     ///   6 个选项塞进去会互相压。左侧黑边除了对话键（y=665）和摇杆（y=905）之外全是空的，
     ///   2 列 3 行落在 y=70/215/360，最下一个底边 422 &lt; 对话键顶边 591，一格不碰。
     /// </summary>
+    /// <summary>
+    /// 整组按键位移（2026-11-29 Issue #2：按键可拖动）。
+    /// 所有按键圆心都过这一层，画和点共用，不会「画在这儿、点在那儿」。
+    /// </summary>
+    static Vector2 Moved(Vector2 p) { return new Vector2(p.x + _moveX, p.y + _moveY); }
+
+    /// <summary>触摸点是否落在任一虚拟键上（拖动模式用它抓手指，不抓空白处）。</summary>
+    static bool IsAnyPadKey(Vector2 p, float W, float H)
+    {
+        Vector2 hot, atk, pick, pot, npc, bag, eqp, skill;
+        GetCenters(W, H, out hot, out atk, out pick, out pot, out npc, out bag, out eqp, out skill);
+        if ((p - hot).magnitude <= HotRadius) return true;
+        if ((p - atk).magnitude <= AtkRadius) return true;
+        if ((p - pick).magnitude <= PickRadius) return true;
+        if ((p - pot).magnitude <= PotRadius) return true;
+        if ((p - npc).magnitude <= NpcRadius) return true;
+        if ((p - bag).magnitude <= BagRadius) return true;
+        if ((p - eqp).magnitude <= EqpRadius) return true;
+        if ((p - skill).magnitude <= SkillRadius) return true;
+        if ((p - NextCenter(W, H)).magnitude <= NextRadius) return true;
+        if ((p - CastPageCenter(W, H)).magnitude <= CastRadiusNow(H)) return true;
+        for (int i = 0; i < CastMax; i++)
+            if ((p - CastCenter(i, W, H)).magnitude <= CastRadiusNow(H)) return true;
+        return false;
+    }
+
     static Vector2 NpcOptCenter(int i, float W)
     {
         int col = i % 2, row = i / 2;
-        return new Vector2(NpcOptColXTable[col] * _S, NpcOptRowYTable[row] * _S);
+        return Moved(new Vector2(NpcOptColXTable[col] * _S, NpcOptRowYTable[row] * _S));
     }
 
     static readonly float[] NpcOptColXTable = { 140f, 400f };
     static readonly float[] NpcOptRowYTable = { 70f, 215f, 360f };
 
     /// <summary>对话关闭键的中心：左侧黑边最下面一行，正好在对话键上方。</summary>
-    static Vector2 NpcCloseCenter(float W) { return new Vector2(270f * _S, 505f * _S); }
+    static Vector2 NpcCloseCenter(float W) { return Moved(new Vector2(270f * _S, 505f * _S)); }
 
     // ────────────────────────────────────────────────────────────
     //  出招键（F1~F8 的手机版）
@@ -652,14 +743,15 @@ public static class P2VirtualPad
                            out Vector2 hot, out Vector2 atk, out Vector2 pick, out Vector2 pot,
                            out Vector2 npc, out Vector2 bag, out Vector2 eqp, out Vector2 skill)
     {
-        hot   = new Vector2(LeftColM,             H - StickRowM);
-        npc   = new Vector2(LeftColM,             H - NpcRowM);
-        atk   = new Vector2(W - ColOuterM,        H - AtkRowM);
-        pick  = new Vector2(W - ColInnerM,        H - AtkRowM);
-        pot   = new Vector2(W - ColOuterM,        H - PotRowM);
-        bag   = new Vector2(W - ColOuterM,        H - BagRowM);
-        eqp   = new Vector2(W - ColOuterM,        H - EqpRowM);
-        skill = new Vector2(W - ColOuterM,        H - SkillRowM);
+        var m = new Vector2(_moveX, _moveY);
+        hot   = new Vector2(LeftColM,             H - StickRowM) + m;
+        npc   = new Vector2(LeftColM,             H - NpcRowM) + m;
+        atk   = new Vector2(W - ColOuterM,        H - AtkRowM) + m;
+        pick  = new Vector2(W - ColInnerM,        H - AtkRowM) + m;
+        pot   = new Vector2(W - ColOuterM,        H - PotRowM) + m;
+        bag   = new Vector2(W - ColOuterM,        H - BagRowM) + m;
+        eqp   = new Vector2(W - ColOuterM,        H - EqpRowM) + m;
+        skill = new Vector2(W - ColOuterM,        H - SkillRowM) + m;
     }
 
     /// <summary>第 i 个出招键的圆心（i 是**这一屏**的下标 0..7，不是键位）。</summary>
@@ -667,19 +759,19 @@ public static class P2VirtualPad
     {
         float r = CastRadiusNow(H);
         float step = 2f * r + CastGap;
-        return new Vector2(W - CastMarginX, CastBotLimitNow(H) - r - step * CastSlotOf(i));
+        return Moved(new Vector2(W - CastMarginX, CastBotLimitNow(H) - r - step * CastSlotOf(i)));
     }
 
     /// <summary>栏位翻页键：左栏对话键正上方（只在技能 >8 时出现，低频键放远处）。</summary>
     static Vector2 CastPageCenter(float W, float H)
     {
-        return new Vector2(CastPageX, H - CastPageRowM);
+        return Moved(new Vector2(CastPageX, H - CastPageRowM));
     }
 
     /// <summary>换目标键：右栏两列之间的空档（见 NextColM/NextRowM 的注释）。</summary>
     static Vector2 NextCenter(float W, float H)
     {
-        return new Vector2(W - NextColM, H - NextRowM);
+        return Moved(new Vector2(W - NextColM, H - NextRowM));
     }
 
     /// <summary>这一屏第 i 个格子对应的原版键位（1..16）。</summary>
@@ -1497,10 +1589,65 @@ public static class P2VirtualPad
         }
 
         bool consumed = false;
+        int moveSkip = -2;   // 本帧被「挪位置」吃掉的那根手指，不许再当按键触发
+
+        // ── 拖动改位置（2026-11-29 Issue #2）──
+        // 开关在设置页「按键外观」里开。开启后长按任意按键区（摇杆 / 攻击 / 拾取 / 技能…）
+        // 拖动，整组一起走；松手立刻落盘。拖动中的这一指不再触发按键本身，避免移动时误放技能。
+        for (int i = 0; i < Input.touchCount; i++)
+        {
+            var t = Input.GetTouch(i);
+            Vector2 p = ToGui(t.position);
+            if (t.phase == TouchPhase.Began && _moveEnabled && _moveFinger == -2)
+            {
+                if (IsAnyPadKey(p, W, H))
+                {
+                    _moveFinger = t.fingerId;
+                    _moveStart = p;
+                    _moveStartX = _moveX; _moveStartY = _moveY;
+                    _movedOnce = false;
+                    moveSkip = t.fingerId;   // 按下这一帧也别当成按了攻击键
+                    consumed = true;
+                    if (Log != null) Log("[外观] 拖动改位置：按住移动，松手保存");
+                }
+            }
+        }
+        for (int i = 0; i < Input.touchCount; i++)
+        {
+            var t = Input.GetTouch(i);
+            if (t.fingerId != _moveFinger) continue;
+            Vector2 p = ToGui(t.position);
+            if (t.phase == TouchPhase.Moved || t.phase == TouchPhase.Stationary)
+            {
+                float dx = p.x - _moveStart.x, dy = p.y - _moveStart.y;
+                if (dx * dx + dy * dy >= 36f) _movedOnce = true;
+                if (_movedOnce)
+                {
+                    _moveX = _moveStartX + dx;
+                    _moveY = _moveStartY + dy;
+                    ClampMove(W, H);
+                }
+                consumed = true;
+            }
+            else if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled)
+            {
+                if (_movedOnce)
+                {
+                    SaveLook();   // 松手落盘，下次开游戏还在
+                    ShowToast("按键位置已保存");
+                    if (Log != null) Log("[外观] 按键位置 → " + Mathf.RoundToInt(_moveX) + "," + Mathf.RoundToInt(_moveY));
+                }
+                moveSkip = t.fingerId;   // 抬起的这一下也别补判成按键点击
+                _moveFinger = -2;
+                _movedOnce = false;
+                consumed = true;
+            }
+        }
 
         for (int i = 0; i < Input.touchCount; i++)
         {
             var t = Input.GetTouch(i);
+            if (t.fingerId == moveSkip) continue;   // 正在挪整组位置，这一指不当按键用
             Vector2 p = ToGui(t.position);
 
             if (t.phase == TouchPhase.Began)
@@ -2626,7 +2773,7 @@ public static class P2VirtualPad
     //  换目标键（2026-11-16 新增）
     // ────────────────────────────────────────────────────────────
     //
-    // 语义（和 Mir4 的 Tab 模式一致，见 <本机>/tmp\mob_ctrl_research.txt 第 25 行）：
+    // 语义（和 Mir4 的 Tab 模式一致，见 C:\ai/tmp\mob_ctrl_research.txt 第 25 行）：
     //   · 附近一只都没锁 → 锁最近的一只
     //   · 已锁着        → 按「由近到远」的顺序换到**下一只**，到底了回到第一只
     //   · 附近没活怪    → 清掉锁定 + 提示
@@ -3078,7 +3225,7 @@ public static class P2VirtualPad
         // 用户原话：「你那个摇杆，现在他妈的纯贴图，和那个王者荣耀的差距百倍」。
         // 之前的 DrawPad 是逐像素手画的径向渐变 + 一圈高光弧 —— 没有法线、没有环境光、
         // 没有接触阴影，本质上仍是 2D 涂鸦，所以一定「像贴图」。
-        // 现在整块换成 <本机>/tmp\proto14.py 离线渲染出来的两张图（P2StickArt.cs 负责合成）：
+        // 现在整块换成 C:\ai/tmp\proto14.py 离线渲染出来的两张图（P2StickArt.cs 负责合成）：
         //   底盘 = 解析高度场（含真的刻进去的四向凹槽）→ 数值法线 → 半球环境光 + Blinn-Phong + 菲涅尔；
         //   球头 = 真球面法线的琥珀金属球，双高光 + 边缘菲涅尔；
         //   接触阴影按解析函数在运行时算，光在左上 ⇒ 影落右下，球才「坐」在盘上而不是浮着。
@@ -3088,7 +3235,8 @@ public static class P2VirtualPad
         Vector2 knob = _active ? c + (knobRaw - c) * StickVisRatio : hotCenter;
         // ★ 2026-11-26：多传一个 _S —— 摇杆美术以前是固定 480 贴死的，
         //   设置里改按键大小时热区/行程跟着缩，屏幕上的盘面却不缩，手感和眼睛会脱节。
-        bool artOk = P2StickArt.Draw(c, knob.x - c.x, knob.y - c.y, _S);
+        bool artOk = P2StickArt.Draw(c, knob.x - c.x, knob.y - c.y, _S,
+                                     StickAlphaTable[Mathf.Clamp(_alphaStep, 0, StickAlphaTable.Length - 1)]);
 
         if (!artOk)
         {
@@ -3528,7 +3676,7 @@ public static class P2VirtualPad
     ///   真正的问题一直是 MakePad 自己把 alpha 预乘进 RGB、把 A 钉死 255，
     ///   于是每个按键都成了一张不透明圆贴纸。
     ///
-    /// 公式与 <本机>/tmp\padfinal.py 的 render() **逐行对应** —— 视觉是先在 Python 里
+    /// 公式与 C:\ai/tmp\padfinal.py 的 render() **逐行对应** —— 视觉是先在 Python 里
     /// 出图、在真实截图上四版并排给 see-image 评审过才搬过来的，改这里请同步改那边。
     ///
     /// bg 参数已失去意义（旧模型用它给圆外填不透明底色），保留形参只为不动 5 处调用点。
@@ -3633,7 +3781,7 @@ public static class P2VirtualPad
         //    两个 Blend 都已改成 straight alpha 的 over 合成（见 P2IconArt），
         //    图标本身变成不透明白、盘面保持半透明。
         //
-        //   ★ 2026-11-05 出招键改法（离线评审定案，见 <本机>/tmp\castmock.py）：
+        //   ★ 2026-11-05 出招键改法（离线评审定案，见 C:\ai/tmp\castmock.py）：
         //     技能帧是整块不透明的小方块，所以这里走「暗盘 + 原画盖满圆 + 亮环压边」，
         //     和下面功能键的白描图标是两条路，不要合并。
         //     （现状：出招键已改用文字标签，magFrame 恒传 -1，这条分支是留给旧素材的。）
@@ -3679,7 +3827,7 @@ public static class P2VirtualPad
                 //   实机截图上出招键有个 96x96 的完整正方形，四角 RGB=(88,95,103)
                 //   完全一致（纯黑底上本该是 0）。前面 ①~④ 段都乘了 disc，唯独这段漏了。
                 //   修法：再乘一道 clip(r+0.5-d) 把亮环收进圆内，圆外保持透明。
-                //   离线复现/对照见 <本机>/tmp\castfix.py。
+                //   离线复现/对照见 C:\ai/tmp\castfix.py。
                 for (int y = 0; y < n; y++)
                     for (int x = 0; x < n; x++)
                     {

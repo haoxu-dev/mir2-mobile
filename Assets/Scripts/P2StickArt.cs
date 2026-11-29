@@ -5,7 +5,7 @@
 //   原来的 P2VirtualPad.MakePad() 是逐像素手画的径向渐变 + 一圈高光弧，
 //   本质仍是 2D 涂鸦：没有法线、没有环境光、没有接触阴影，所以一定「像贴图」。
 //
-//   现在的做法是把物理渲染挪到**离线**（<本机>/tmp\proto14.py）：
+//   现在的做法是把物理渲染挪到**离线**（C:\ai/tmp\proto14.py）：
 //     · 底盘 480x480：径向高度场（中心微拱 → 斜面抬起 → 外壁下落 → 收边）
 //       + 四向凹槽**真的刻进高度场**（G_DEPTH=0.026）→ 数值求法线
 //       + 半球环境光 + Blinn-Phong 高光 + 菲涅尔；
@@ -51,6 +51,12 @@ public static class P2StickArt
     static Texture2D _baseTex;
     static byte[] _basePx;      // 上→下 行序的 RGBA，用于取补丁底色
     static byte[] _knobPx;      // 同上；A=0 表示圆外
+
+    // 2026-11-29 Issue #2：按「浓淡」档缩放盘内 alpha 的贴图副本。
+    // IMGUI 的 GUI.color.a 对 DrawTexture 只染 RGB、不改 A（见 P2VirtualPad 订正），
+    // 所以要真透明只能改纹理自己的 A。原图 _basePx 保留不动，按档位生成一份缓存复用。
+    static Texture2D _alphaBaseTex;
+    static float _alphaBaseKey = -1f;
 
     static Texture2D _patchTex;
     static byte[] _patchPx;
@@ -134,6 +140,26 @@ public static class P2StickArt
                 if (d >= radius + aa) { rgba[i + 3] = 0; continue; } // 盘外全透明
                 rgba[i + 3] = (byte)((1f - (d - (radius - aa)) / (2f * aa)) * 255f);
             }
+    }
+
+    /// <summary>
+    /// 取「按 alpha 档缩放过盘内不透明度」的底盘贴图（2026-11-29 Issue #2）。
+    /// alpha=1 时直接用原图；否则复制一份、只把 A 乘以 alpha，圆外 A=0 保持为 0。
+    /// 按档位缓存（量化到 0.02），不会每次切档都重建 921600 字节。
+    /// </summary>
+    static Texture2D BaseTexForAlpha(float alpha)
+    {
+        alpha = Mathf.Clamp01(alpha);
+        if (alpha >= 0.995f) return _baseTex;
+        float key = Mathf.Round(alpha * 50f) / 50f;
+        if (_alphaBaseTex != null && Mathf.Abs(_alphaBaseKey - key) < 0.001f) return _alphaBaseTex;
+        byte[] scaled = new byte[_basePx.Length];
+        Buffer.BlockCopy(_basePx, 0, scaled, 0, _basePx.Length);
+        for (int i = 3; i < scaled.Length; i += 4)
+            scaled[i] = (byte)(scaled[i] * key);
+        _alphaBaseTex = MakeTex(BaseSize, scaled);
+        _alphaBaseKey = key;
+        return _alphaBaseTex;
     }
 
     /// <summary>上→下 的行序转成 Unity 的下→上，然后直接 LoadRawTextureData（与 P2Core.Upload 同法）。</summary>
@@ -298,7 +324,7 @@ public static class P2StickArt
     ///   各做一套贴图），只在**贴到屏幕上的目的地矩形**乘 scale，一次采样解决。
     ///   补丁的偏移同样乘 scale，否则球头会和手指位置错开。
     /// </summary>
-    public static bool Draw(Vector2 center, float offsetX, float offsetY, float scale)
+    public static bool Draw(Vector2 center, float offsetX, float offsetY, float scale, float alpha = 1f)
     {
         Ensure();
         if (!_ok) return false;
@@ -317,7 +343,7 @@ public static class P2StickArt
         // 不混合的话 Unity 会当成不透明贴图，盘外那圈黑方块照样糊上去。
         float bs = BaseSize * scale;
         GUI.DrawTexture(new Rect(center.x - bs * 0.5f, center.y - bs * 0.5f, bs, bs),
-            _baseTex, ScaleMode.StretchToFill, true);
+            BaseTexForAlpha(alpha), ScaleMode.StretchToFill, true);
         // 球头补丁：只在球心位置贴一小块
         float ps = PatchSize * scale;
         GUI.DrawTexture(new Rect(center.x + ox * scale - ps * 0.5f,

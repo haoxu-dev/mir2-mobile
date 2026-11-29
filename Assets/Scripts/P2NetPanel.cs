@@ -165,6 +165,10 @@ namespace P2
         const int ID_ALPHA_DOWN = 22;
         const int ID_ALPHA_UP = 23;
         const int ID_LOOK_RESET = 24;
+        // ── 2026-11-29 Issue #2：按键拖动 / 保存 / 返回登录 ──
+        const int ID_MOVE_TOGGLE = 25;
+        const int ID_SAVE_LOOK = 26;
+        const int ID_BACK_LOGIN = 27;
         const int ID_ROOM_BASE = 100;
 
         // 页签数：0 单机 / 1 开服 / 2 加入 / 3 外观
@@ -174,6 +178,42 @@ namespace P2
         static Rect _lookReset;
         static Rect _lookPrev;   // 真实按键预览框（空矩形 = 放不下，不画）
         static float _lookTop;   // 两行控件从这里起（上面留一行说明文字的高度）
+        static Rect _lookMove, _lookSave;   // 拖动开关 / 保存设置（外观页第三行）
+        static Rect _backLogin;             // 返回登录按钮（所有页签底部）
+
+        /// <summary>返回登录要真有效：没有 NetDriver 的登出/重连入口时，最诚实的做法是重启 App，
+        /// 让 P2Core.Boot() 重新走一遍「设备号自动登录 → 角色选择」。这比做一个假的返回按钮强。
+        /// 用 Android 主 Activity 的 startActivities 拉自己的启动 Intent，等于用户重新点图标。</summary>
+        static void BackToLogin()
+        {
+            Close();
+            try
+            {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                using (var act = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
+                using (var cur = act.GetStatic<AndroidJavaObject>("currentActivity"))
+                using (var pm = cur.Call<AndroidJavaObject>("getPackageManager"))
+                using (var intent = pm.Call<AndroidJavaObject>(
+                           "getLaunchIntentForPackage", cur.Call<string>("getPackageName")))
+                {
+                    if (intent != null)
+                    {
+                        // startActivity 只吃一个 Intent；先前用 Intent[] + startActivities
+                        // 的 JNI 数组写法在部分安卓版本上没有对应构造器，会抛异常，
+                        // 于是「返回登录」点了没反应。这里走最朴素的一条路。
+                        intent.Call<AndroidJavaObject>("addFlags", 0x10000000 /* NEW_TASK */);
+                        intent.Call<AndroidJavaObject>("addFlags", 0x04000000 /* CLEAR_TOP */);
+                        cur.Call("startActivity", intent);
+                    }
+                }
+#endif
+                Log("[联机] 已请求返回登录（重启到角色选择）");
+            }
+            catch (System.Exception e)
+            {
+                Log("[联机] 返回登录失败 " + e.Message);
+            }
+        }
 
         static void Layout()
         {
@@ -203,6 +243,12 @@ namespace P2
             _hits.Add(new Hit { id = ID_LOOK, r = new Rect(_panel.x + pad + (bw + gap) * 3f, y, bw, bh) });
 
             y += bh + ph * 0.045f;
+
+            // 返回登录（2026-11-29 Issue #2）：固定放内容区最下面，任何页签都能看到。
+            float backH = ph * 0.088f;
+            _backLogin = new Rect(_panel.xMax - pad - pw * 0.26f, _panel.yMax - pad - backH,
+                                  pw * 0.26f, backH);
+            _hits.Add(new Hit { id = ID_BACK_LOGIN, r = _backLogin });
 
             // 内容区
             if (_tab == 1)
@@ -259,12 +305,23 @@ namespace P2
                 _hits.Add(new Hit { id = ID_ALPHA_DOWN, r = _lookMinus[1] });
                 _hits.Add(new Hit { id = ID_ALPHA_UP, r = _lookPlus[1] });
 
-                // 「恢复默认」和预览框并排：左边一颗按钮，右边剩下的全给预览。
-                // 竖着排的话矮屏上预览会被挤没，而预览才是这一页最该看见的东西。
+                // 2026-11-29 Issue #2：第三行「拖动改位置 / 保存设置」。
+                // 两颗按钮 + 恢复默认并排放在预览框左边；矮屏放不下时**优先保证预览**，
+                // 把两颗新按钮缩到最小可读尺寸，不再往下挤（预览是这一页最该看见的东西）。
                 float btnH = ph * 0.100f;
                 float btnW = pw * 0.26f;
                 float by = _lookTop + rowStep * 2f + ph * 0.014f;
-                _lookReset = new Rect(_panel.x + pad, by, btnW, btnH);
+                float miniW = Mathf.Min(btnW, pw * 0.19f);
+                float miniH = Mathf.Min(btnH, ph * 0.082f);
+                float miniGap = gap * 0.5f;
+                float miniY = by + (btnH - miniH) * 0.5f;
+                _lookMove = new Rect(_panel.x + pad, miniY, miniW, miniH);
+                _lookSave = new Rect(_lookMove.xMax + miniGap, miniY, miniW, miniH);
+                _hits.Add(new Hit { id = ID_MOVE_TOGGLE, r = _lookMove });
+                _hits.Add(new Hit { id = ID_SAVE_LOOK, r = _lookSave });
+
+                float resetX = _lookSave.xMax + miniGap;
+                _lookReset = new Rect(resetX, miniY, miniW, miniH);
                 _hits.Add(new Hit { id = ID_LOOK_RESET, r = _lookReset });
 
                 float px0 = _lookReset.xMax + gap;
@@ -489,6 +546,18 @@ namespace P2
                 case ID_LOOK_RESET:
                     P2VirtualPad.ResetLook();
                     Log("[外观] 已恢复默认");
+                    return;
+
+                case ID_MOVE_TOGGLE:
+                    P2VirtualPad.ToggleMove();
+                    return;
+
+                case ID_SAVE_LOOK:
+                    P2VirtualPad.SaveNow();
+                    return;
+
+                case ID_BACK_LOGIN:
+                    BackToLogin();
                     return;
             }
 
@@ -782,9 +851,22 @@ namespace P2
                 DrawLookRow(0, "按键大小", P2VirtualPad.ScaleLabel, P2VirtualPad.ScaleAtMin, P2VirtualPad.ScaleAtMax);
                 DrawLookRow(1, "按键浓淡", P2VirtualPad.AlphaLabel, P2VirtualPad.AlphaAtMin, P2VirtualPad.AlphaAtMax);
 
+                var mv = _lookMove;
+                Fill(mv, P2VirtualPad.MoveEnabled ? C_BTN_ON : C_BTN);
+                Frame(mv, C_LINE, 2f);
+                _btn.fontSize = Mathf.RoundToInt(Mathf.Clamp(mv.height * 0.34f, 14f, 28f));
+                Text(mv, P2VirtualPad.MoveEnabled ? "可拖动·开" : "可拖动·关", _btn, C_TXT);
+
+                var sv = _lookSave;
+                Fill(sv, C_BTN);
+                Frame(sv, C_LINE, 2f);
+                _btn.fontSize = Mathf.RoundToInt(Mathf.Clamp(sv.height * 0.40f, 14f, 32f));
+                Text(sv, "保存设置", _btn, C_TXT);
+
                 var rb = _lookReset;
                 Fill(rb, C_BTN);
                 Frame(rb, C_LINE, 2f);
+                _btn.fontSize = Mathf.RoundToInt(Mathf.Clamp(rb.height * 0.40f, 14f, 32f));
                 Text(rb, "恢复默认", _btn, C_TXT);
 
                 // 真实按键预览：和游戏里同一个 DrawFunc，改档位这里当场变
@@ -795,9 +877,19 @@ namespace P2
                     P2VirtualPad.DrawLookPreview(_lookPrev);
                 }
             }
-        }
 
-        /// <summary>外观页的一行：左标签，右 [−] [值] [+]。矩形全部来自 Layout。</summary>
+        // 返回登录（2026-11-29 Issue #2）：四个页签都能看见。
+        // 放在内容区之后画，保证不会被内容区的文字/房间列表盖住。
+        {
+            var bl = _backLogin;
+            Fill(bl, C_BTN);
+            Frame(bl, C_LINE, 2f);
+            _btn.fontSize = Mathf.RoundToInt(Mathf.Clamp(bl.height * 0.46f, 16f, 34f));
+            Text(bl, "返回登录", _btn, C_TXT);
+        }
+    }
+
+    /// <summary>外观页的一行：左标签，右 [−] [值] [+]。矩形全部来自 Layout。</summary>
         static void DrawLookRow(int i, string label, string val, bool atMin, bool atMax)
         {
             var p = _panel;
