@@ -181,33 +181,30 @@ namespace P2
         static Rect _lookMove, _lookSave;   // 拖动开关 / 保存设置（外观页第三行）
         static Rect _backLogin;             // 返回登录按钮（所有页签底部）
 
-        /// <summary>返回登录要真有效：没有 NetDriver 的登出/重连入口时，最诚实的做法是重启 App，
-        /// 让 P2Core.Boot() 重新走一遍「设备号自动登录 → 角色选择」。这比做一个假的返回按钮强。
-        /// 用 Android 主 Activity 的 startActivities 拉自己的启动 Intent，等于用户重新点图标。</summary>
+        /// <summary>返回登录 = 断开当前连接、清掉联机加入态、回到角色选择列表。
+        /// 2026-11-30 复审修正：旧版靠 startActivities 拉自己的启动 Intent 来「重启 App」，
+        /// 但 AndroidManifest 主 Activity 是 singleTask，startActivity(CLEAR_TOP|NEW_TASK)
+        /// 只会把已有 Activity 带到前台、触发 onNewIntent，不会重建进程 ⇒ P2Core.Boot()
+        /// 不会重跑，按钮是假动作。这里改成应用内重置：切回单机 → 重连本机服务端 →
+        /// 服务端 LoginSuccess 会重新 new SelectScene 并 SetPhase(Selecting)，玩家真正回到角色选择。</summary>
         static void BackToLogin()
         {
             Close();
             try
             {
-#if UNITY_ANDROID && !UNITY_EDITOR
-                using (var act = new AndroidJavaClass("com.unity3d.player.UnityPlayer"))
-                using (var cur = act.GetStatic<AndroidJavaObject>("currentActivity"))
-                using (var pm = cur.Call<AndroidJavaObject>("getPackageManager"))
-                using (var intent = pm.Call<AndroidJavaObject>(
-                           "getLaunchIntentForPackage", cur.Call<string>("getPackageName")))
+                // 1) 掉「加入别人」的态：否则重连目标还是对方地址，回不到自己的角色列表。
+                if (Client.MirCore.NetDriver.Current != Client.MirCore.NetDriver.Phase.Idle)
                 {
-                    if (intent != null)
-                    {
-                        // startActivity 只吃一个 Intent；先前用 Intent[] + startActivities
-                        // 的 JNI 数组写法在部分安卓版本上没有对应构造器，会抛异常，
-                        // 于是「返回登录」点了没反应。这里走最朴素的一条路。
-                        intent.Call<AndroidJavaObject>("addFlags", 0x10000000 /* NEW_TASK */);
-                        intent.Call<AndroidJavaObject>("addFlags", 0x04000000 /* CLEAR_TOP */);
-                        cur.Call("startActivity", intent);
-                    }
+                    P2NetMode.GoSingle();
+                    P2NetMode.SwitchToSelf();   // 内部 FlushAccounts + StopRelayJoin + NetDriver.Repoint(本机)
                 }
-#endif
-                Log("[联机] 已请求返回登录（重启到角色选择）");
+                else
+                {
+                    P2NetMode.GoSingle();
+                }
+                // 2) 清掉虚拟键状态，别把游戏里按住的摇杆/攻击带进选角界面。
+                P2VirtualPad.Reset();
+                Log("[联机] 已返回登录（重连本机 → 角色选择）");
             }
             catch (System.Exception e)
             {
@@ -244,11 +241,11 @@ namespace P2
 
             y += bh + ph * 0.045f;
 
-            // 返回登录（2026-11-29 Issue #2）：固定放内容区最下面，任何页签都能看到。
-            float backH = ph * 0.088f;
-            _backLogin = new Rect(_panel.xMax - pad - pw * 0.26f, _panel.yMax - pad - backH,
-                                  pw * 0.26f, backH);
-            _hits.Add(new Hit { id = ID_BACK_LOGIN, r = _backLogin });
+            // 内容区（房间行等）先入队：返回登录的框压在列表右下角，
+            // 若先入队会抢走第 3/4 行房间的点击（2026-11-30 复审修正）。
+            _backLogin = new Rect(_panel.xMax - pad - pw * 0.26f,
+                                  _panel.yMax - pad - ph * 0.088f,
+                                  pw * 0.26f, ph * 0.088f);
 
             // 内容区
             if (_tab == 1)
@@ -346,6 +343,9 @@ namespace P2
                 else
                     _lookPrev = new Rect(0, 0, 0, 0);
             }
+
+            // 返回登录最后入队：排在房间行之后，避免抢点（2026-11-30 复审）。
+            _hits.Add(new Hit { id = ID_BACK_LOGIN, r = _backLogin });
         }
 
         static int BodyFontSize()

@@ -241,11 +241,19 @@ public static class P2VirtualPad
         ClampMove(Screen.width, Screen.height);
     }
 
-    /// <summary>位移限幅：最多挪屏幕的 1/4，防止整组按键被拖出屏幕找不回来。</summary>
+    /// <summary>
+    /// 位移限幅：以「默认圆心」为基准，保证挪完以后每个键的中心还留在屏幕内。
+    /// 2026-11-30 复审修正：旧版限幅的是「位移量本身」(±屏宽1/4)，
+    /// 在 1920x1080 上攻击键原位 (1756,940) 会被拖到 (2236,1210)——横竖都出屏，
+    /// 且命中圆一起出屏，玩家再也拖不回来。这里改成按圆心反推允许的最大位移。
+    /// </summary>
     static void ClampMove(float W, float H)
     {
-        float mx = Mathf.Max(W, 640f) * 0.25f;
-        float my = Mathf.Max(H, 480f) * 0.25f;
+        // 左右：最左的摇杆圆心 LeftColM，最右的攻击键圆心 W-ColOuterM。
+        // 上下：最下的摇杆圆心距底 StickRowM，最上的装备/技能键圆心距顶约 EqpRowM。
+        // 取交集，任一方向都不让圆心越过屏幕边界（留一圈给触发半径）。
+        float mx = Mathf.Max(0f, Mathf.Min(LeftColM, W - ColOuterM) * 0.85f);
+        float my = Mathf.Max(0f, Mathf.Min(H - StickRowM, EqpRowM) * 0.85f);
         _moveX = Mathf.Clamp(_moveX, -mx, mx);
         _moveY = Mathf.Clamp(_moveY, -my, my);
     }
@@ -1459,6 +1467,11 @@ public static class P2VirtualPad
         _npcOptFinger = -2;
         _npcOptFlashT = 0f;
         _npcOptFlashIdx = -1;
+        // 2026-11-30 复审：拖动中打开面板会走 Reset()，但旧版没清这两个字段 ⇒
+        // 拖动手指的 Ended 在面板期间被吃掉，_moveFinger 永远卡住，关面板后拖动彻底失效；
+        // 安卓复用 fingerId 还会拿旧 _moveStart 算出巨大位移。这里一并复位。
+        _moveFinger = -2;
+        _movedOnce = false;
     }
 
     static void Release()
@@ -1591,34 +1604,29 @@ public static class P2VirtualPad
         bool consumed = false;
         int moveSkip = -2;   // 本帧被「挪位置」吃掉的那根手指，不许再当按键触发
 
-        // ── 拖动改位置（2026-11-29 Issue #2）──
-        // 开关在设置页「按键外观」里开。开启后长按任意按键区（摇杆 / 攻击 / 拾取 / 技能…）
-        // 拖动，整组一起走；松手立刻落盘。拖动中的这一指不再触发按键本身，避免移动时误放技能。
-        for (int i = 0; i < Input.touchCount; i++)
+        // ── 拖动改位置（2026-11-29 Issue #2，2026-11-30 复审重写）──
+        // 开关在设置页「按键外观」里开。开启后在按键区按住并移动超过阈值才进入拖动；
+        // 纯点击（Began→Ended 位移不足）完全按普通按键处理，不会被吞。
+        // 旧版在 Began 就抓手指并写 moveSkip，且 Ended 无条件再写一次 ⇒
+        // 一次普通点击的 Began 和 Ended 两端同时被吞，所有虚拟键失灵。
+        if (_moveEnabled)
         {
-            var t = Input.GetTouch(i);
-            Vector2 p = ToGui(t.position);
-            if (t.phase == TouchPhase.Began && _moveEnabled && _moveFinger == -2)
+            // 第一遍：找正在移动、且已经抓住的手指；Began 不抓，避免误吞点击。
+            for (int i = 0; i < Input.touchCount; i++)
             {
-                if (IsAnyPadKey(p, W, H))
+                var t = Input.GetTouch(i);
+                if (t.phase != TouchPhase.Moved && t.phase != TouchPhase.Stationary) continue;
+                Vector2 p = ToGui(t.position);
+                if (_moveFinger == -2)
                 {
+                    // 还没抓手指：累计位移超过阈值才算「长按拖动」，起点取屏幕可判的第一帧。
+                    if (!IsAnyPadKey(p, W, H)) continue;
                     _moveFinger = t.fingerId;
                     _moveStart = p;
                     _moveStartX = _moveX; _moveStartY = _moveY;
                     _movedOnce = false;
-                    moveSkip = t.fingerId;   // 按下这一帧也别当成按了攻击键
-                    consumed = true;
-                    if (Log != null) Log("[外观] 拖动改位置：按住移动，松手保存");
                 }
-            }
-        }
-        for (int i = 0; i < Input.touchCount; i++)
-        {
-            var t = Input.GetTouch(i);
-            if (t.fingerId != _moveFinger) continue;
-            Vector2 p = ToGui(t.position);
-            if (t.phase == TouchPhase.Moved || t.phase == TouchPhase.Stationary)
-            {
+                if (t.fingerId != _moveFinger) continue;
                 float dx = p.x - _moveStart.x, dy = p.y - _moveStart.y;
                 if (dx * dx + dy * dy >= 36f) _movedOnce = true;
                 if (_movedOnce)
@@ -1626,21 +1634,27 @@ public static class P2VirtualPad
                     _moveX = _moveStartX + dx;
                     _moveY = _moveStartY + dy;
                     ClampMove(W, H);
+                    moveSkip = t.fingerId;   // 只有真拖动才吞这一指
+                    consumed = true;
                 }
-                consumed = true;
             }
-            else if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled)
+            // 第二遍：抬起时只在「确实拖过」的情况下落盘并吞掉补判。
+            for (int i = 0; i < Input.touchCount; i++)
             {
-                if (_movedOnce)
+                var t = Input.GetTouch(i);
+                if (t.fingerId != _moveFinger) continue;
+                if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled)
                 {
-                    SaveLook();   // 松手落盘，下次开游戏还在
-                    ShowToast("按键位置已保存");
-                    if (Log != null) Log("[外观] 按键位置 → " + Mathf.RoundToInt(_moveX) + "," + Mathf.RoundToInt(_moveY));
+                    if (_movedOnce)
+                    {
+                        SaveLook();   // 松手落盘，下次开游戏还在
+                        ShowToast("按键位置已保存");
+                        if (Log != null) Log("[外观] 按键位置 → " + Mathf.RoundToInt(_moveX) + "," + Mathf.RoundToInt(_moveY));
+                        moveSkip = t.fingerId;
+                    }
+                    _moveFinger = -2;
+                    _movedOnce = false;
                 }
-                moveSkip = t.fingerId;   // 抬起的这一下也别补判成按键点击
-                _moveFinger = -2;
-                _movedOnce = false;
-                consumed = true;
             }
         }
 
