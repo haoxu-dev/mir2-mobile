@@ -265,14 +265,18 @@ namespace P2
                 // 两边各算一遍必然有一天对不上，出现"看到了但点不中"。
                 _roomTop = _inputBox.yMax + ph * 0.020f + BodyFontSize() * 2f + 40f;
                 var rooms = P2NetMode.Rooms();
+                // 2026-12-07 第三轮复审：房间行原本铺满整宽，第 3/4 行和右下角
+                // 「返回登录」重叠（按代码复算 11/52px），点按钮中部会进错房。
+                // 房间行右侧让出返回登录按钮的宽度，只让它在按钮框外显示。
                 int n = Mathf.Min(rooms.Count, 4);
                 float rh = ph * 0.088f;
+                float roomW = pw - pad * 2 - pw * 0.26f - gap;
                 for (int i = 0; i < n; i++)
                 {
                     _hits.Add(new Hit
                     {
                         id = ID_ROOM_BASE + i,
-                        r = new Rect(_panel.x + pad, _roomTop + (rh + ph * 0.014f) * i, pw - pad * 2, rh)
+                        r = new Rect(_panel.x + pad, _roomTop + (rh + ph * 0.014f) * i, roomW, rh)
                     });
                 }
             }
@@ -834,7 +838,9 @@ namespace P2
                     int n = Mathf.Min(rooms.Count, 4);
                     for (int i = 0; i < n; i++)
                     {
-                        var r = new Rect(p.x + pad, _roomTop + (rh + p.height * 0.014f) * i, p.width - pad * 2, rh);
+                        // 和 Layout 的热区同宽：右侧让出返回登录按钮（2026-12-07）。
+                        float rw = p.width - pad * 2 - p.width * 0.26f - p.width * 0.018f;
+                        var r = new Rect(p.x + pad, _roomTop + (rh + p.height * 0.014f) * i, rw, rh);
                         Fill(r, C_BTN);
                         Frame(r, C_LINE, 2f);
                         Text(new Rect(r.x + 20f, r.y, r.width - 40f, r.height), rooms[i].Display, _btn, C_TXT);

@@ -165,6 +165,10 @@ namespace P2
             int m = PlayerPrefs.GetInt("p2.netmode", (int)NetMode.Single);
             string addr = PlayerPrefs.GetString("p2.netaddr", "");
             _hostPort = PlayerPrefs.GetInt("p2.netport", 7000);
+            // 单机/开服启动时用保存的真实本机端口；中继假端口只存在 p2.netport 里，
+            // p2.selfport 由 SwitchToSelf 落盘，避免开机连到 7100（2026-12-07）。
+            if (m != (int)NetMode.Join || string.IsNullOrEmpty(addr))
+                _hostPort = PlayerPrefs.GetInt("p2.selfport", 7000);
 
             if (m == (int)NetMode.Join && !string.IsNullOrEmpty(addr))
             {
@@ -313,13 +317,24 @@ namespace P2
             return true;
         }
 
+        /// <summary>本机内嵌服务端的真实监听端口。绝不能用 _hostPort ——
+        /// 加入公网中继时 _hostPort 会被写成中继假端口 7100，拿它重连/落盘，
+        /// 下次开机就会去连一个没人监听的 7100（2026-12-07 第三轮复审）。</summary>
+        static int SelfPort()
+        {
+            try { if (EmbeddedServer.Port > 0) return EmbeddedServer.Port; } catch { }
+            return PlayerPrefs.GetInt("p2.selfport", 7000);
+        }
+
         /// <summary>断线重连回本机（切模式时必须走这条）。</summary>
         public static void SwitchToSelf()
         {
-            Log("[联机] 重连回本机 127.0.0.1:" + _hostPort);
+            int selfPort = SelfPort();
+            Log("[联机] 重连回本机 127.0.0.1:" + selfPort);
+            _hostPort = selfPort;
             _hostAddress = "127.0.0.1";
             PlayerPrefs.SetString("p2.netaddr", "");
-            PlayerPrefs.SetInt("p2.netport", _hostPort);
+            PlayerPrefs.SetInt("p2.netport", selfPort);
 
             int m = PlayerPrefs.GetInt("p2.netmode", (int)NetMode.Single);
             Mode = (m == (int)NetMode.Host) ? NetMode.Host : NetMode.Single;
@@ -329,7 +344,7 @@ namespace P2
             StopRelayJoin();
 
             ApplyToServer();
-            Repoint("127.0.0.1", _hostPort);
+            Repoint("127.0.0.1", selfPort);
         }
 
         /// <summary>连到别人。地址解析成功返回 true。</summary>
