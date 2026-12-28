@@ -454,6 +454,14 @@ public class P2Core : MonoBehaviour
 
     int _drawMs, _uploadMs, _stepMs, _guiMs;
 
+    // ── 30 FPS 渲染/上传节流（2026-12-28，Issue #3 qiyang927 建议）──
+    // 手机端卡顿主因是每帧全屏软件渲染 + 每帧 3MB 纹理上传；
+    // 网络、输入、P2DevCmd 轮询仍每帧执行，只把重活节流到 30 FPS。
+    // 画布尺寸变化或场景切换时强制重绘一帧，避免Upload()尺寸守卫整帧跳过导致冻屏。
+    const double RenderIntervalMs = 1000.0 / 30.0;
+    long _lastRenderMs;
+    bool _forceRender;
+
     // ── 帧耗时 A/B 开关（2026-11-04 加）──
     //
     // 症状：状态行「帧周期=446ms 体内=71ms」—— 在 Update 里我们只干 71ms，
@@ -528,12 +536,11 @@ public class P2Core : MonoBehaviour
 
     void Start()
     {
-        // Unity 在 Android 上默认 Application.targetFrameRate=30，所以哪怕模拟器跑在 4060 上、
-        // 单帧渲染只要 4~14ms，画面也死死卡在 30 FPS（2026-10-31 实测：FPS 恒等于 30.0，
-        // 与渲染耗时无关）。这里显式要 60。
-        // vSyncCount 保持 1（模拟器屏幕就是 60Hz），与 targetFrameRate=60 同向下发即为满帧。
-        QualitySettings.vSyncCount = 1;
-        Application.targetFrameRate = 60;
+        // 2026-10-31 实测：Unity 在 Android 上默认 30 FPS，原来显式要 60 满帧，
+        // 但手机端每帧全屏软件渲染 + 3MB 纹理上传太重（Issue #3 qiyang927 反馈卡顿）。
+        // 2026-12-28 改为 30 FPS + 渲染/上传节流，操作轮询仍跑满帧。
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = 30;
         Screen.sleepTimeout = SleepTimeout.NeverSleep;
         StartCoroutine(Boot());
     }
@@ -2272,6 +2279,7 @@ public class P2Core : MonoBehaviour
             _lastSw = Screen.width;
             _lastSh = Screen.height;
             RefitToScreen();
+            _forceRender = true;   // 画布重建后必须立刻重绘上传，否则 Upload 尺寸守卫会整帧跳过
         }
 
         // 远程命令行：每 0.5 秒看一次 persistentDataPath/p2_cmd.txt。
@@ -2323,6 +2331,7 @@ public class P2Core : MonoBehaviour
             if (scene != null && !(scene is NetRelayScene) && scene != _lastDrawnScene)
             {
                 _lastDrawnScene = scene;
+                _forceRender = true;      // 场景切换立刻重绘，别等节流窗口
                 L("场景切换 → " + scene.GetType().Name);
                 enteringGame = scene is GameScene;
             }
@@ -2369,18 +2378,28 @@ public class P2Core : MonoBehaviour
 
             if (!padConsumed) HandleSceneTap(scene);
 
-            var drawSw = Stopwatch.StartNew();
-            if ((AbMask & AB_SKIP_SOFTWARE) == 0) RenderFrame();
-            _drawMs = (int)drawSw.ElapsedMilliseconds;
-            _renderCount++;
-            // ★ 2026-11-04：这条路径原来**没有计 uploadMs** —— 它只在 RenderNow()
-            //   里赋值，而联网模式下 RenderNow 根本不被调用，于是状态行里的「上传=34ms」
-            //   一直是开机首帧的那个陈年数字，真正的每帧上传耗时从来没被量到过。
-            //   3MB 的 LoadRawTextureData + Apply 在模拟器的 GLES 翻译层上可能很贵，
-            //   必须计进来才能判断 375ms 的缺口在不在这一项。
-            var usw = Stopwatch.StartNew();
-            if ((AbMask & AB_SKIP_UPLOAD) == 0) Upload();
-            _uploadMs = (int)usw.ElapsedMilliseconds;
+            // ── 30 FPS 渲染/上传节流：网络/输入/命令上面每帧都跑了，这里只节流重活。
+            //    尺寸变化帧、场景切换帧由 _forceRender 强制重绘上传，规避
+            //    Upload() L1981「尺寸不符整帧跳过」的冻屏守卫。
+            long nowRender = _clock.ElapsedMilliseconds;
+            bool doRender = _forceRender || (nowRender - _lastRenderMs) >= RenderIntervalMs;
+            if (doRender)
+            {
+                _lastRenderMs = nowRender;
+                _forceRender = false;
+                var drawSw = Stopwatch.StartNew();
+                if ((AbMask & AB_SKIP_SOFTWARE) == 0) RenderFrame();
+                _drawMs = (int)drawSw.ElapsedMilliseconds;
+                _renderCount++;
+                // ★ 2026-11-04：这条路径原来**没有计 uploadMs** —— 它只在 RenderNow()
+                //   里赋值，而联网模式下 RenderNow 根本不被调用，于是状态行里的「上传=34ms」
+                //   一直是开机首帧的那个陈年数字，真正的每帧上传耗时从来没被量到过。
+                //   3MB 的 LoadRawTextureData + Apply 在模拟器的 GLES 翻译层上可能很贵，
+                //   必须计进来才能判断 375ms 的缺口在不在这一项。
+                var usw = Stopwatch.StartNew();
+                if ((AbMask & AB_SKIP_UPLOAD) == 0) Upload();
+                _uploadMs = (int)usw.ElapsedMilliseconds;
+            }
 
             // 进游戏后第 3 帧落盘一次：此时 1.76 底栏底板与文字都已画上，
             // 抓到的是 GameScene 真实画面（开机那次 DumpFrame 抓的是角色选择界面，
