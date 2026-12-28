@@ -1,4 +1,4 @@
-// P0-I —— 原生输入法（IME）文字输入：屏幕底部的聊天输入面板。
+﻿// P0-I —— 原生输入法（IME）文字输入：屏幕底部的聊天输入面板。
 //
 // ============================ 为什么单开这一层 ============================
 // 已有的 P0-D / P0-F / P0-G 全是「画」：位图与文字只上屏，一个字符都收不进来。
@@ -611,6 +611,16 @@ public class P0IIme
     void SyncFromKeyboard()
     {
         if (_kb == null) return;
+        // ★ 2026-12-29 复审：安卓按 BACK 收键盘那一帧 text 会先被清成 ""，
+        //   若仍拿它覆盖 _input，玩家整段聊天/创角草稿就丢了。
+        try
+        {
+            var st = _kb.status;
+            if (st == TouchScreenKeyboard.Status.Done ||
+                st == TouchScreenKeyboard.Status.Canceled ||
+                st == TouchScreenKeyboard.Status.LostFocus) return;
+        }
+        catch { }
 
         string kt = null;
         try { kt = _kb.text; }

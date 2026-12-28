@@ -1,4 +1,4 @@
-// 游戏内「联机设置」面板 —— 左上角一颗小按钮，点开才有单机/开服/加入三选一。
+﻿// 游戏内「联机设置」面板 —— 左上角一颗小按钮，点开才有单机/开服/加入三选一。
 //
 // 用户原话（2026-11-12）：
 //   「不需要这个开始界面，你正常进游戏，进完游戏左上角或者右上角有一个比较小的按键，
@@ -326,7 +326,10 @@ namespace P2
                 _hits.Add(new Hit { id = ID_LOOK_RESET, r = _lookReset });
 
                 float px0 = _lookReset.xMax + gap;
-                float pyMax = _panel.yMax - pad;
+                // ★ 2026-12-29 复审：预览框原来一直铺到面板底边，和「返回登录」
+                //   重叠 390x61.8px（2616x1140 实测），点预览右下角会误触返回登录。
+                //   这里让出返回登录的高度 + 一道缝。
+                float pyMax = _backLogin.y - gap;
                 float availH = pyMax - by;
                 float availW = _panel.xMax - pad - px0;
                 // ★ 2026-11-26：框的宽高比跟着**内容**走，不能把整条横带都给它。
@@ -397,7 +400,7 @@ namespace P2
                 {
                     var t = Input.GetTouch(i);
                     Vector2 p = ToGui(t.position);
-                    if (t.phase != TouchPhase.Began && t.phase != TouchPhase.Ended) continue;
+                    if (t.phase != TouchPhase.Began) continue;
                     // 四个边界都要判：原来只判右/下界，屏幕最左上 (0,0)-(40,40) 也算按钮
                     if (p.x < BtnX || p.y < BtnY || p.x > BtnX + BtnW || p.y > BtnY + BtnH) continue;
                     if (_finger == t.fingerId) continue;
@@ -449,8 +452,9 @@ namespace P2
                 // 面板外：点空白关掉（手游习惯）
                 if (t.phase == TouchPhase.Began && !_panel.Contains(p))
                 {
-                    _finger = t.fingerId;
+                    // 保留 _finger 直到这根手指真正抬起，避免同指 Ended 立刻把面板重开
                     Close();
+                    _finger = t.fingerId;
                     return true;
                 }
                 // 面板内的空白：吃掉，不落到游戏

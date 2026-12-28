@@ -1,4 +1,4 @@
-// P1-Core —— 真源码内核 + 真瓦片渲染。第一个「能看能动」的画面。
+﻿// P1-Core —— 真源码内核 + 真瓦片渲染。第一个「能看能动」的画面。
 //
 // 这一版的定位：
 //   P0BMapWalk 是「照着原版描」——地图解析、投影、绘制全是自己手写的。
@@ -330,6 +330,7 @@ public class P1Core : MonoBehaviour
                 _stepT = 0;
                 _walkAnimT = 0;
                 _walkFrame = 0;      // 站定回到 Standing 帧 0
+                RenderNow();         // 收尾重绘：否则画面停在最后一格半途 + 迈步姿势
             }
         }
     }

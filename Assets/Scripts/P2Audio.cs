@@ -1,4 +1,4 @@
-// P2Audio —— 把真源码的音效接到 Unity 的音频设备上。
+﻿// P2Audio —— 把真源码的音效接到 Unity 的音频设备上。
 //
 // 背景（2026-11-04）：
 //   Crystal 的 SoundManager 是照着原版 NAudio 写的 —— 它把一堆 ISampleProvider
@@ -62,10 +62,10 @@ public class P2Audio : MonoBehaviour
 
     void Awake()
     {
-        Instance = this;
-        try { Setup(); }
+        try { Setup(); Instance = this; }
         catch (Exception e)
         {
+            Instance = null;
             LastError = e.GetType().Name + ": " + e.Message;
             Log?.Invoke("★音频初始化失败 " + LastError);
         }

@@ -1,4 +1,4 @@
-// P2NativeInput —— 把安卓系统输入法接到 DLL 里的 TextBox 上。
+﻿// P2NativeInput —— 把安卓系统输入法接到 DLL 里的 TextBox 上。
 //
 // 为什么必须有这一层（2026-11-02）：
 //   Crystal 的输入框是 WinForms 的 TextBox（由 ClientPortable/Shim/TextBoxShim.cs 顶替），
@@ -40,7 +40,7 @@ public static class P2NativeInput
         {
             if (want) Open();
             else Close();
-            _wasWanted = want;
+            _wasWanted = want && _kb != null;   // Open 失败时允许下次聚焦重试
         }
 
         if (!want || _kb == null) return;

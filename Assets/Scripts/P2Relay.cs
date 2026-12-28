@@ -1,4 +1,4 @@
-// 公网中继 —— 让「洛阳开服、北京上海加入」不依赖任何入站端口。
+﻿// 公网中继 —— 让「洛阳开服、北京上海加入」不依赖任何入站端口。
 //
 // 为什么必须有这一层（2026-11-12 实测，全部有命令输出为证）：
 //   · 本机公网 IPv6 = 2408:8221:171c:77d0:d08c:4c2e:ba11:d2d8，地址是真的、能出网；
@@ -708,14 +708,20 @@ namespace P2
             Exception last = null;
             foreach (var h in Brokers)
             {
+                MqttConn mq = null;
                 try
                 {
-                    var mq = new MqttConn();
+                    mq = new MqttConn();
                     mq.Connect(h, BrokerPort, cid, KeepAliveSec);
                     broker = h;
                     return mq;
                 }
-                catch (Exception e) { last = e; }
+                catch (Exception e)
+                {
+                    last = e;
+                    // CONNACK 被拒时别把 TCP/NetworkStream 漏到 GC
+                    if (mq != null) { try { mq.Close(); } catch { } }
+                }
             }
             broker = "";
             throw last ?? new IOException("没有可用 broker");

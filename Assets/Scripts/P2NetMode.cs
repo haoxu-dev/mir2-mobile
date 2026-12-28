@@ -1,4 +1,4 @@
-// 联机模式（单机游玩 / 开服务器 / 加入游戏）—— 游戏内设置面板的数据与网络层。
+﻿// 联机模式（单机游玩 / 开服务器 / 加入游戏）—— 游戏内设置面板的数据与网络层。
 //
 // 用户原话（2026-11-12）：
 //   「先是选择，就是单机游玩还是网络游玩。网络游玩的话，就是相当于是我开服务器，
@@ -335,6 +335,9 @@ namespace P2
             _hostAddress = "127.0.0.1";
             PlayerPrefs.SetString("p2.netaddr", "");
             PlayerPrefs.SetInt("p2.netport", selfPort);
+            // ★ 2026-12-29 复审：LoadSaved()/SelfPort() 都读 p2.selfport，
+            //   但全仓此前零写入，非 7000 端口重启后必连错口。
+            PlayerPrefs.SetInt("p2.selfport", selfPort);
 
             int m = PlayerPrefs.GetInt("p2.netmode", (int)NetMode.Single);
             Mode = (m == (int)NetMode.Host) ? NetMode.Host : NetMode.Single;
@@ -668,7 +671,12 @@ namespace P2
             _publicCode = MakeCode();
             PlayerPrefs.SetString("p2.pubcode", _publicCode);
             PlayerPrefs.Save();
+            // ★ 2026-12-29 复审：P2Relay.HostMain 在启动瞬间把 code 固化进 MQTT 话题，
+            //   只重启电话簿发布、不重启中继 ⇒ 屏幕显示新码，朋友输新码永远连不上。
+            bool hostWasRunning = P2Relay.HostRunning;
+            if (hostWasRunning) P2Relay.StopHost();
             if (_pubRun) { StopPublish(); StartPublish(); }
+            if (hostWasRunning) StartRelayHost();
             Log("[联机] 新匹配码 " + _publicCode);
         }
 

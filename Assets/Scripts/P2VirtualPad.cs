@@ -1,4 +1,4 @@
-// P2 虚拟操作层 —— 手机 MOBA 式半透明摇杆 + 攻击键。
+﻿// P2 虚拟操作层 —— 手机 MOBA 式半透明摇杆 + 攻击键。
 //
 // 用户 2026-10-28 的原话：
 //   「可以借鉴一下王者荣耀，还有撸啊撸。lol的那种手机版的，比如说有那种虚拟按键，
@@ -1158,8 +1158,7 @@ public static class P2VirtualPad
         {
             ShowToast("走不过去，技能取消");
             if (Log != null) Log("待放技能 → 超时取消 " + _castPendingName);
-            _castPendingKey = 0;
-            try { Client.MirCore.Bridge.StopWalk(); } catch { }
+            ClearPendingCast();   // 统一清掉待放技能所有状态并打取消日志
             return false;
         }
 
@@ -1472,6 +1471,7 @@ public static class P2VirtualPad
         // 安卓复用 fingerId 还会拿旧 _moveStart 算出巨大位移。这里一并复位。
         _moveFinger = -2;
         _movedOnce = false;
+        ClearPendingCast();   // 打开面板/回到选角时撤销自动寻路与待放技能
     }
 
     static void Release()
@@ -1965,7 +1965,9 @@ public static class P2VirtualPad
                 _castFinger = -2;
                 // ★ 必须清：fingerId 会被系统复用（同一根手指再次按下还是 0），
                 //   不清的话第二次点怪会被「这一指判过了」直接挡掉。
-                _tapSelFinger = -2;
+                // ★ 2026-12-29 复审：只在「同一根手指」抬起时清去重标记。
+                //   原来任意手指 Ended 都清，多指下按摇杆/攻击再抬手，会把刚锁定的怪撤销。
+                if (_tapSelFinger == t.fingerId) _tapSelFinger = -2;
             }
             else if (_active && t.fingerId == _touchId
                      && (t.phase == TouchPhase.Moved || t.phase == TouchPhase.Stationary))
@@ -2589,7 +2591,8 @@ public static class P2VirtualPad
                 string diag = "";
                 int put = Client.MirCore.Bridge.AutoFillBelt(out diag);
                 if (Log != null) Log("喝药键 → 腰带空，自动上药 " + put + " 件 ｜ " + diag);
-                if (put > 0) System.Threading.Thread.Sleep(180);   // 等服务端把物品挪完
+                // 去掉 Unity 主线程 Sleep(180)：服务端异步回包，阻塞只会冻结画面/输入/心跳
+
             }
 
             // ② 按原版 D1..D6 顺序找能喝的

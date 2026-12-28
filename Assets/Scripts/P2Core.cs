@@ -1,4 +1,4 @@
-// P2-Core —— 把「真源码渲染桥」接进 Unity。
+﻿// P2-Core —— 把「真源码渲染桥」接进 Unity。
 //
 // 与 P1Core 的区别（这是关键）：
 //   P1Core 的画是自己手写的（P1Map.cs：照着 DrawFloor 的公式重算一遍）。
@@ -458,7 +458,11 @@ public class P2Core : MonoBehaviour
     // 手机端卡顿主因是每帧全屏软件渲染 + 每帧 3MB 纹理上传；
     // 网络、输入、P2DevCmd 轮询仍每帧执行，只把重活节流到 30 FPS。
     // 画布尺寸变化或场景切换时强制重绘一帧，避免Upload()尺寸守卫整帧跳过导致冻屏。
-    const double RenderIntervalMs = 1000.0 / 30.0;
+    // ★ 2026-12-28 复审：原来写 1000.0/30.0 = 33.3333，而 _clock.ElapsedMilliseconds
+    //   是整数毫秒；targetFrameRate=30 时帧间隔恰好 33ms，33 >= 33.3333 为假 ⇒
+    //   每隔一帧才渲染一次，画面实际掉到 15 FPS。改成整数 30ms：30Hz 时必渲染，
+    //   60Hz 时隔帧渲染（仍稳定 30 FPS），并给 32ms 抖动留余量。
+    const long RenderIntervalMs = 30;
     long _lastRenderMs;
     bool _forceRender;
 
@@ -1062,13 +1066,13 @@ public class P2Core : MonoBehaviour
     /// 分工：Bridge.RefitCanvas 管 DLL 那侧（Settings / 视野 / 控件 / D3D 垫片），
     ///       这里管 Unity 这侧（上屏纹理 / 原始缓冲 / 黑边底衬 / 摇杆布局缓存）。
     /// </summary>
-    void RefitToScreen()
+    int RefitToScreen()
     {
         string msg;
         try { msg = Bridge.RefitCanvas(Screen.width, Screen.height); }
-        catch (System.Exception e) { L("★画面重排失败 " + e.GetType().Name + " " + e.Message); return; }
+        catch (System.Exception e) { L("★画面重排失败 " + e.GetType().Name + " " + e.Message); return -1; }
 
-        if (string.IsNullOrEmpty(msg)) return;   // 尺寸没变，或新比例换算回来还是同一个画布
+        if (string.IsNullOrEmpty(msg)) return 0;   // 尺寸没变，或新比例换算回来还是同一个画布
         L("★" + msg);
 
         // Unity 侧：上屏纹理与原始缓冲必须按新画布重建。
@@ -1088,6 +1092,7 @@ public class P2Core : MonoBehaviour
         DestroyAmbient();
 
         L("★重排完成 画布 " + cw + "x" + ch + "  视口 " + Viewport());
+        return 1;
     }
 
     /// <summary>丢掉黑边底衬的两张纹理（尺寸跟屏幕绑死，换比例后必须重建）。</summary>
@@ -1742,12 +1747,21 @@ public class P2Core : MonoBehaviour
     /// <summary>把 pak 缓冲里 [offset, offset+len) 的 Deflate 数据解成原始字节。</summary>
     static byte[] Inflate(byte[] buf, int offset, int len, int expected)
     {
+        // 限制解压输出不超过声明大小，损坏 pak / zip 炸弹不会把内存撑爆
+        int cap = expected > 0 ? expected : 1024 * 1024 * 64;
         using (var ms = new MemoryStream(buf, offset, len, false))
         using (var ds = new System.IO.Compression.DeflateStream(
                    ms, System.IO.Compression.CompressionMode.Decompress))
-        using (var outMs = new MemoryStream(expected > 0 ? expected : 4096))
+        using (var outMs = new MemoryStream(Math.Min(cap, 1024 * 1024)))
         {
-            ds.CopyTo(outMs);
+            var tmp = new byte[8192];
+            int total = 0, read;
+            while ((read = ds.Read(tmp, 0, Math.Min(tmp.Length, cap - total + 1))) > 0)
+            {
+                total += read;
+                if (total > cap) return null;   // 超出期望，交给调用方记失败
+                outMs.Write(tmp, 0, read);
+            }
             return outMs.ToArray();
         }
     }
@@ -2226,7 +2240,13 @@ public class P2Core : MonoBehaviour
     /// </summary>
     void OnApplicationPause(bool paused)
     {
-        if (!paused) return;
+        if (!paused)
+        {
+            // 回前台立刻强制重绘一帧：后台期间屏幕尺寸/方向可能变过，
+            // 别让 30 FPS 节流窗口把恢复后的首帧也吞掉。
+            _forceRender = true;
+            return;
+        }
         L("[生命周期] 切后台 → 账号库落盘");
         EmbeddedServer.FlushAccounts();
     }
@@ -2276,10 +2296,12 @@ public class P2Core : MonoBehaviour
         if (_sizeHooked && (Screen.width != _lastSw || Screen.height != _lastSh))
         {
             L("★尺寸变化 Screen " + _lastSw + "x" + _lastSh + " → " + Screen.width + "x" + Screen.height);
+            // -1=重排失败：保留旧尺寸让下一帧重试；0=无需重排；1=重排成功立刻重绘上传
+            int refit = RefitToScreen();
             _lastSw = Screen.width;
             _lastSh = Screen.height;
-            RefitToScreen();
-            _forceRender = true;   // 画布重建后必须立刻重绘上传，否则 Upload 尺寸守卫会整帧跳过
+            if (refit == -1) { _lastSw = 0; _lastSh = 0; }
+            else if (refit == 1) _forceRender = true;
         }
 
         // 远程命令行：每 0.5 秒看一次 persistentDataPath/p2_cmd.txt。

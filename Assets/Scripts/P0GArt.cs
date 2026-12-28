@@ -1,4 +1,4 @@
-// P0-G —— M2 位图层（真实 UI 图第一次上屏）。
+﻿// P0-G —— M2 位图层（真实 UI 图第一次上屏）。
 //
 // 为什么开这一层，而不是继续改 P0-F：
 //   P0-F 只画「文字」，因为当时判定七面板 80 组控件里我方现成可用图只有 4 组（5.0%）。
@@ -176,7 +176,8 @@ public class P0GArt
             }
             return;
         }
-        if (_layout == null || _layout.items == null || _layout.items.Length == 0)
+        if (_layout == null || _layout.items == null || _layout.items.Length == 0 ||
+            _layout.panels == null || _layout.counts == null)
         {
             Debug.LogError("[P0G] ★ 位图层未装载 items=0 —— p0g_art_layout.json 无有效 items");
             return;
@@ -204,7 +205,8 @@ public class P0GArt
 
         foreach (var p in _layout.panels)
         {
-            if (p == null) continue;
+            if (p == null || p.origin == null || p.origin.Length < 2 ||
+                p.size == null || p.size.Length < 2) continue;
             Debug.Log("[P0G] 面板 " + p.panel + " 原点=(" + p.origin[0] + "," + p.origin[1] + ")" +
                       " 尺寸=" + p.size[0] + "x" + p.size[1] +
                       " 默认可见=" + p.visibleDefault +
@@ -448,7 +450,8 @@ public class P0GArt
         Texture2D t;
         if (_texCache.TryGetValue(key, out t)) return t;
         t = Resources.Load<Texture2D>(key);
-        _texCache[key] = t;
+        // 加载失败不缓存 null：否则一次瞬时内存压力会让该图永久缺失、永不重试
+        if (t != null) _texCache[key] = t;
         return t;
     }
 
